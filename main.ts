@@ -5,11 +5,26 @@
 // for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, writeFileSync, chmodSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DossierError, type DossierCaps } from './vendor/makefun-game.ts';
+
+/** Everything under /output must be world-readable (mode 0644 for files,
+ * 0755 for directories): the scorer reads it as another user, and a file
+ * left at 0660 by the shell umask would fail the grade on run_completes. */
+function makeWorldReadable(dir) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) {
+      chmodSync(p, 0o755);
+      makeWorldReadable(p);
+    } else {
+      chmodSync(p, 0o644);
+    }
+  }
+}
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -35,6 +50,7 @@ const caps: DossierCaps = {
 
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+  makeWorldReadable(out);
   console.log('dossier.json written to', out);
 } catch (err) {
   if (err instanceof DossierError) {
