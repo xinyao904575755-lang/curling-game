@@ -3,14 +3,15 @@
 
 import {
   Stone, SHEET, STONE_R, stepStone, collideStones,
-  applyHouseRules, scoreEnd, distanceToButton, speedForDistance,
+  applyHouseRules, scoreEnd, distanceToButton, distanceText,
+  speedForDistance, predictLanding,
 } from './physics.js';
 import { chooseShot, shotToRelease } from './ai.js';
 import { SoundFX } from './audio.js';
 import {
   drawIce, drawSheetMarkings, drawBrushTrails, drawStone, drawAimGuide,
   drawBroom, drawScoreboard, drawPowerMeter, drawMessage, drawTitleScreen,
-  drawEndScreen,
+  drawEndScreen, drawShotLabel,
 } from './render.js';
 
 export const TEAMS = {
@@ -44,6 +45,8 @@ export class Game {
     this.summary = null;             // end summary banner
     this.aiTimer = 0;
     this.aiShot = null;
+    this.difficulty = 'league';      // club | league | championship (keys 1/2/3)
+    this.forceSweep = false;         // staged shots hold the broom down
     this.last = performance.now();
     this.shotStone = null;           // stone closest to the button, ringed
     this.bindInput();
@@ -144,16 +147,22 @@ export class Game {
   }
 
   aiThrow() {
-    const shot = chooseShot(this.stones, this.throwsLeft.red, this.hammer);
-    const release = shotToRelease(shot);
-    this.showMessage('RIVALS THROW', shot.kind === 'takeout' ? 'Takeout — clearing your stone' : shot.kind === 'guard' ? 'Guard — stone in front of the house' : 'Draw — coming to the button', 1400);
+    const shot = chooseShot(this.stones, this.throwsLeft.red, this.hammer, {
+      difficulty: this.difficulty, goldLeft: this.throwsLeft.gold,
+    });
+    const release = shotToRelease(shot, this.difficulty);
+    const kindText = shot.kind === 'takeout' ? 'Takeout — clearing your stone'
+      : shot.kind === 'guard' ? 'Guard — stone in front of the house'
+      : shot.kind === 'freeze' ? 'Freeze — sitting right on your stone'
+      : 'Draw — coming to the button';
+    this.showMessage('RIVALS THROW', kindText, 1400);
     this.throwStone('red', release.angle, release.speed, release.curl);
   }
 
   // ---- update ----
 
   update(now) {
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
 
     if (this.phase === 'aim') {
@@ -246,6 +255,11 @@ export class Game {
       );
     }
     this.markShotStone();
+    // Tell the player what the throw actually did, in real ice units.
+    if (rulings.length === 0 && this.shotStone) {
+      const who = this.shotStone.team === 'gold' ? 'YOU SIT SHOT' : 'RIVALS SIT SHOT';
+      this.showMessage(who, `${distanceText(distanceToButton(this.shotStone))} from the button`, 1800);
+    }
     const done = this.throwsLeft.gold === 0 && this.throwsLeft.red === 0;
     if (done) {
       this.phase = 'resolving';
@@ -305,6 +319,11 @@ export class Game {
       if (k === 'q') this.curl = -1;
       if (k === 'e') this.curl = 1;
       if (k === 'm') this.sfx.toggleMute();
+      if (this.phase === 'title') {
+        if (k === '1') this.difficulty = 'club';
+        if (k === '2') this.difficulty = 'league';
+        if (k === '3') this.difficulty = 'championship';
+      }
       if (k === ' ' && this.phase === 'aim' && this.turn === 'gold') this.playerThrow();
       if (k === 'enter' && this.phase === 'title') this.startMatch();
       if (k === 'enter' && this.phase === 'matchEnd') this.startMatch();
@@ -329,9 +348,14 @@ export class Game {
       drawBroom(ctx, liveStone);
     }
     if (this.phase === 'aim' && this.turn === 'gold') {
-      drawAimGuide(ctx, SHEET.hackX, SHEET.centreY, this.aimAngle, this.curl, this.power);
+      const speed = 800 * Math.pow(Math.max(0.04, this.power), 1.6);
+      const landing = predictLanding(this.aimAngle, speed, this.curl);
+      drawAimGuide(ctx, SHEET.hackX, SHEET.centreY, this.aimAngle, this.curl, this.power, landing);
       // The stone waiting on the hack.
       drawStone(ctx, new Stone('gold', SHEET.hackX, SHEET.centreY));
+    }
+    if (this.shotStone && (this.phase === 'aim' || this.phase === 'sliding')) {
+      drawShotLabel(ctx, this.shotStone, `SHOT · ${distanceText(distanceToButton(this.shotStone))}`);
     }
     drawScoreboard(ctx, {
       end: this.end,
@@ -345,7 +369,7 @@ export class Game {
       drawPowerMeter(ctx, this.power, this.charging, this.curl);
     }
     if (this.message) drawMessage(ctx, this.message.title, this.message.sub);
-    if (this.phase === 'title') drawTitleScreen(ctx);
+    if (this.phase === 'title') drawTitleScreen(ctx, this.difficulty);
     if (this.phase === 'matchEnd') {
       const winner = this.scores.gold === this.scores.red
         ? 'A DEAD HEAT — TIED!'
