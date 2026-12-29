@@ -142,8 +142,8 @@ export function drawStone(ctx, stone, highlight = false) {
   }
 }
 
-/** Dotted aim line from the hack with a curl preview curve. */
-export function drawAimGuide(ctx, fromX, fromY, angle, curl, power) {
+/** Dotted aim line from the hack with a curl preview curve and a landing marker. */
+export function drawAimGuide(ctx, fromX, fromY, angle, curl, power, landing) {
   const len = 120 + power * 260;
   ctx.save();
   ctx.setLineDash([9, 8]);
@@ -165,6 +165,33 @@ export function drawAimGuide(ctx, fromX, fromY, angle, curl, power) {
   ctx.save(); ctx.translate(ex, ey); ctx.rotate(angle + (curl >= 0 ? 0.35 : -0.35) * 0.6);
   ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-6, -6); ctx.lineTo(-6, 6); ctx.closePath(); ctx.fill();
   ctx.restore();
+  ctx.restore();
+  // Predicted landing spot: where this release would stop on empty ice.
+  if (landing && !landing.hogged) {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(20,60,100,0.7)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(landing.x, landing.y, STONE_R + 3, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(20,60,100,0.7)';
+    ctx.beginPath(); ctx.arc(landing.x, landing.y, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+/** Small "SHOT · 0.4 m" tag floating over the stone closest to the button. */
+export function drawShotLabel(ctx, stone, text) {
+  ctx.save();
+  ctx.font = '700 12px system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 16;
+  const x = Math.max(8, Math.min(VIEW.w - w - 8, stone.x - w / 2));
+  const y = stone.y - STONE_R - 26;
+  ctx.fillStyle = 'rgba(10,24,38,0.88)';
+  roundRect(ctx, x, y, w, 20, 10); ctx.fill();
+  ctx.strokeStyle = '#ffd94a'; ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, 20, 10); ctx.stroke();
+  ctx.fillStyle = '#ffd94a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + w / 2, y + 11);
   ctx.restore();
 }
 
@@ -305,7 +332,7 @@ export function drawMessage(ctx, text, sub = '') {
   ctx.restore();
 }
 
-export function drawTitleScreen(ctx) {
+export function drawTitleScreen(ctx, difficulty = 'league') {
   ctx.save();
   ctx.fillStyle = 'rgba(6,16,28,0.72)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
   ctx.textAlign = 'center';
@@ -331,8 +358,14 @@ export function drawTitleScreen(ctx) {
   ];
   lines.forEach((line, i) => ctx.fillText(line, 360, 362 + i * 24));
   ctx.textAlign = 'center';
+  ctx.fillStyle = '#9fc3e0'; ctx.font = '600 16px system-ui, sans-serif';
+  const diffLine = 'RIVAL SKIP —  1  Club (friendly)    2  League    3  Championship (sharp)';
+  ctx.fillText(diffLine, VIEW.w / 2, 512);
+  ctx.fillStyle = '#ffd94a'; ctx.font = '800 18px system-ui, sans-serif';
+  const diffName = difficulty === 'club' ? 'CLUB' : difficulty === 'championship' ? 'CHAMPIONSHIP' : 'LEAGUE';
+  ctx.fillText(`Playing: ${diffName}`, VIEW.w / 2, 540);
   ctx.fillStyle = '#ffd94a'; ctx.font = '800 24px system-ui, sans-serif';
-  ctx.fillText('CLICK TO PLAY  —  you throw gold, rivals throw red', VIEW.w / 2, 540);
+  ctx.fillText('CLICK TO PLAY  —  you throw gold, rivals throw red', VIEW.w / 2, 580);
   ctx.restore();
 }
 
