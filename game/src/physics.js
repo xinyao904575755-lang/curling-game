@@ -11,9 +11,19 @@ export const SHEET = {
 };
 export const BASE_FRICTION = 52;      // px/s^2, clean ice
 export const SWEPT_FRICTION = 26;     // px/s^2 while the brush is working
-export const CURL_ACCEL = 19;         // px/s^2 of sideways bend at full speed
+export const CURL_ACCEL = 6;         // px/s^2 of sideways bend at full speed —
+// a full-length draw bends about 70 px (~1.2 m), like real granite.
 export const STOP_SPEED = 5;          // below this a stone is at rest
 export const RESTITUTION = 0.92;      // stone-on-stone bounce
+
+// The 12-foot house ring is 112 px across, so 1 px is about 1.63 cm of ice.
+export const CM_PER_PX = (6 * 30.48) / 112;
+
+/** Human-readable distance on the ice: "82 cm" or "1.4 m". */
+export function distanceText(px) {
+  const cm = px * CM_PER_PX;
+  return cm >= 100 ? `${(cm / 100).toFixed(1)} m` : `${Math.round(cm)} cm`;
+}
 
 /** One granite stone. `curl` is -1 (in-turn), 0, or +1 (out-turn). */
 export class Stone {
@@ -51,9 +61,15 @@ export function stepStone(stone, dt) {
   const decel = Math.min(friction * dt, speed);
   stone.vx -= (stone.vx / speed) * decel;
   stone.vy -= (stone.vy / speed) * decel;
-  // Curl bends the path sideways, strongest while the stone is fast.
+  // Curl bends the path sideways. Real granite curls late: the sideways
+  // force is near-constant, so it has longer to work per foot of ice as
+  // the stone slows, and most of the bend happens in the last third of
+  // the slide. Sweeping melts the pebble ahead of the stone, so a swept
+  // stone also runs straighter while the brush is working.
   if (stone.curl !== 0) {
-    const bend = CURL_ACCEL * Math.min(1, speed / 420) * dt;
+    const late = 0.45 + 1.05 * (1 - Math.min(1, speed / 800));
+    const straighten = stone.sweeping ? 0.35 : 1;
+    const bend = CURL_ACCEL * late * straighten * dt;
     const px = -stone.vy / speed, py = stone.vx / speed;
     stone.vx += px * bend * stone.curl;
     stone.vy += py * bend * stone.curl;
@@ -91,6 +107,80 @@ export function collideStones(a, b) {
 export function speedForDistance(distance, sweeping = false) {
   const f = sweeping ? SWEPT_FRICTION : BASE_FRICTION;
   return Math.sqrt(2 * f * Math.max(0, distance));
+}
+
+/** Where a lone stone released now would come to rest (no collisions). */
+export function predictLanding(angle, speed, curl, sweeping = false) {
+  const ghost = new Stone('gold', SHEET.hackX, SHEET.centreY);
+  ghost.launch(angle, speed, curl);
+  ghost.sweeping = sweeping;
+  const dt = 1 / 120;
+  for (let i = 0; i < 60 * 120; i++) {
+    if (!stepStone(ghost, dt)) break;
+  }
+  return { x: ghost.x, y: ghost.y, hogged: ghost.x < SHEET.farHogX };
+}
+
+/** Y where a released stone crosses the vertical line x = targetX (or its rest y). */
+export function crossY(angle, speed, curl, targetX) {
+  const ghost = new Stone('gold', SHEET.hackX, SHEET.centreY);
+  ghost.launch(angle, speed, curl);
+  const dt = 1 / 120;
+  let prevX = ghost.x, prevY = ghost.y;
+  for (let i = 0; i < 60 * 120; i++) {
+    if (!stepStone(ghost, dt)) break;
+    if (ghost.x >= targetX) {
+      const t = (targetX - prevX) / (ghost.x - prevX || 1);
+      return prevY + (ghost.y - prevY) * t;
+    }
+    prevX = ghost.x; prevY = ghost.y;
+  }
+  return ghost.y;
+}
+
+/**
+ * Release angle that puts the stone on (targetX, targetY) despite the curl.
+ * Iterates the angle until the stone crosses the target's line on-target —
+ * a takeout passes through the line, a draw stops on it, both are handled.
+ */
+export function aimAt(targetX, targetY, speed, curl) {
+  const dx = targetX - SHEET.hackX, dy = targetY - SHEET.centreY;
+  const dist = Math.hypot(dx, dy) || 1;
+  let angle = Math.atan2(dy, dx);
+  for (let i = 0; i < 4; i++) {
+    const err = crossY(angle, speed, curl, targetX) - targetY;
+    if (Math.abs(err) < 2) break;
+    angle -= Math.atan2(err, dist);
+  }
+  return angle;
+}
+
+function cloneStone(s) {
+  const c = new Stone(s.team, s.x, s.y);
+  c.vx = s.vx; c.vy = s.vy; c.curl = s.curl; c.resting = s.resting;
+  return c;
+}
+
+/**
+ * Play one throw out on a copy of the sheet and return the settled result:
+ * { stones, score, thrown }. The AI uses it to try shots before calling one.
+ */
+export function simulateThrow(stones, angle, speed, curl) {
+  const clones = stones.filter((s) => !s.removed).map(cloneStone);
+  const thrown = new Stone('red', SHEET.hackX, SHEET.centreY);
+  thrown.launch(angle, speed, curl);
+  clones.push(thrown);
+  const dt = 1 / 120;
+  for (let i = 0; i < 60 * 120; i++) {
+    let any = false;
+    for (const s of clones) if (stepStone(s, dt)) any = true;
+    for (let a = 0; a < clones.length; a++) {
+      for (let b = a + 1; b < clones.length; b++) collideStones(clones[a], clones[b]);
+    }
+    if (!any) break;
+  }
+  applyHouseRules(clones);
+  return { stones: clones, score: scoreEnd(clones), thrown };
 }
 
 /** Hog-line and back-line rulings once every stone has stopped. */
