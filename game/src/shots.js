@@ -26,11 +26,12 @@ export function stageShot(game, name) {
     game.scores = { gold: 0, red: 0 };
     game.endScores = { gold: [], red: [] };
     game.throwsLeft = { gold: 8, red: 8 };
-    game.aimAngle = 0.10;
+    game.aimAngle = -0.07;
     game.power = 0.55;
     game.curl = 1;
     // Park the mouse where the staged aim angle points, so the loop keeps it.
-    game.mouse = { x: 900, y: 435, down: false };
+    // -0.07 rad lands the ring ~10 px from the button at this weight.
+    game.mouse = { x: 898, y: 308, down: false };
     game.showMessage('END 1', 'You hold the hammer — last stone is yours', 60000);
     return;
   }
