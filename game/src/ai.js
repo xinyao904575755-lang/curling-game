@@ -74,12 +74,15 @@ export function chooseShot(stones, throwsLeft, hammer, opts = {}) {
   }
 
   // Ahead late in the end, sitting shot: guard our own shot stone.
-  // Clamped past the hog line for the same reason — a short guard is a dead stone.
+  // The guard sits dead on the line from the hack to the shot stone, so
+  // it actually blocks a draw to the button and a hit on the shot stone —
+  // a guard parked 40 px off the line guards nothing. Clamped past the
+  // hog line for the same reason — a short guard is a dead stone.
   if (best && best.team === 'red' && ahead > 0 && late && !lastStone) {
     candidates.push({
       kind: 'guard',
       targetX: Math.max(best.x - 170, SHEET.farHogX + 40),
-      targetY: best.y + (best.y >= SHEET.centreY ? -40 : 40),
+      targetY: best.y,
       weight: 1.0,
     });
   }
@@ -87,6 +90,10 @@ export function chooseShot(stones, throwsLeft, hammer, opts = {}) {
   // Behind late: a takeout is worth more than a draw, and a draw is worth
   // more than a guard — the simulation below already prices that in, but
   // weight the candidates so a tied takeout beats a tied draw.
+  // Each candidate is judged on a clean throw plus two throws with
+  // human-sized execution error, so a guard that cannot go wrong beats a
+  // takeout that only works when it is perfect — that is what makes the
+  // skip protect a lead late instead of chasing another point.
   let pick = null;
   let pickValue = -Infinity;
   for (const c of candidates) {
@@ -95,8 +102,7 @@ export function chooseShot(stones, throwsLeft, hammer, opts = {}) {
     const curl = pickCurl({ x: c.targetX, y: c.targetY });
     // Aim off the line so the curl bends the stone onto the target.
     const angle = aimAt(c.targetX, c.targetY, speed, curl);
-    const sim = simulateThrow(live, angle, speed, curl);
-    const value = evaluateShot(sim, c, { behind, lastStone });
+    const value = evaluateCandidate({ ...c, speed, curl, angle }, live, difficulty, { behind, lastStone, ahead, late, goldLeft });
     if (value > pickValue) {
       pickValue = value;
       pick = { ...c, speed, curl };
@@ -105,10 +111,76 @@ export function chooseShot(stones, throwsLeft, hammer, opts = {}) {
   return pick;
 }
 
-/** Score a simulated outcome from the rival's point of view. */
-function evaluateShot(sim, candidate, ctx) {
+/**
+ * Judge one candidate shot: a clean simulation plus two with human-sized
+ * execution error, averaged. Safe shots keep their value; flashy shots
+ * that only work when perfect lose theirs.
+ * Late in the end the points term is scored AFTER gold's best reply, so
+ * a guard that blocks gold's last draw is worth more than a second point
+ * that leaves the button open for gold to steal.
+ */
+function evaluateCandidate(c, live, difficulty, ctx) {
+  const d = DIFFICULTY[difficulty] || DIFFICULTY.league;
+  const angleErr = (c.kind === 'takeout' ? 0.012 : 0.007) * d.error;
+  const speedErr = d.speedError;
+  let total = 0;
+  const TRIES = 3;
+  // Gold's best reply, once, off the clean throw — what the end looks
+  // like after gold answers. Only late, when gold still has a stone.
+  // Stays undefined otherwise, so evaluateShot falls back to the
+  // immediate end score (null here would zero the points term).
+  let replyScore;
+  if (ctx.late && ctx.goldLeft > 0) {
+    const clean = simulateThrow(live, c.angle, c.speed, c.curl);
+    replyScore = bestGoldReply(clean.stones);
+  }
+  for (let i = 0; i < TRIES; i++) {
+    const angle = i === 0 ? c.angle : c.angle + (Math.random() * 2 - 1) * angleErr;
+    const speed = i === 0 ? c.speed : c.speed * (1 + (Math.random() * 2 - 1) * speedErr);
+    const sim = simulateThrow(live, angle, speed, c.curl);
+    total += evaluateShot(sim, c, ctx, replyScore);
+  }
+  return total / TRIES;
+}
+
+/**
+ * Gold's best answer to the sheet as it stands: a draw to the button, or
+ * a takeout on red's shot stone if red sits shot. Returns the end score
+ * after that reply, from red's point of view ({ team, points } | null).
+ */
+function bestGoldReply(stones) {
+  const live = stones.filter((s) => !s.removed);
+  const ranked = [...live].sort((a, b) => distanceToButton(a) - distanceToButton(b));
+  const best = ranked[0];
+  const replies = [{ kind: 'draw', targetX: SHEET.teeX, targetY: SHEET.centreY, weight: 1.0 }];
+  if (best && best.team === 'red') {
+    replies.push({ kind: 'takeout', targetX: best.x, targetY: best.y, weight: 1.45 });
+  }
+  let bestValue = -Infinity;
+  let bestScore = null;
+  for (const r of replies) {
+    const dist = Math.hypot(r.targetX - SHEET.hackX, r.targetY - SHEET.centreY);
+    const speed = speedForDistance(dist) * r.weight;
+    const curl = pickCurl({ x: r.targetX, y: r.targetY });
+    const angle = aimAt(r.targetX, r.targetY, speed, curl);
+    const sim = simulateThrow(live, angle, speed, curl, 'gold');
+    // Score the reply from gold's point of view: points, then closeness.
+    let v = 0;
+    if (sim.score) v += (sim.score.team === 'gold' ? sim.score.points : -sim.score.points) * 100;
+    const mine = sim.stones.filter((s) => !s.removed && s.team === 'gold');
+    if (mine.length > 0) v += Math.max(0, 160 - Math.min(...mine.map(distanceToButton))) * 0.25;
+    if (!sim.thrown.removed && distanceToButton(sim.thrown) <= SHEET.houseR.outer + STONE_R) v += 8;
+    if (v > bestValue) { bestValue = v; bestScore = sim.score; }
+  }
+  return bestScore;
+}
+
+/** Score a simulated outcome from the rival's point of view.
+ * `replyScore` (late in the end) replaces the immediate end score with
+ * the score after gold's best reply — the points that actually survive. */
+function evaluateShot(sim, candidate, ctx, replyScore = undefined) {
   let v = 0;
-  const sc = sim.score;
+  const sc = replyScore !== undefined ? replyScore : sim.score;
   if (sc) v += (sc.team === 'red' ? sc.points : -sc.points) * 100;
   // Sitting close to the button is worth something even when it scores 0.
   const mine = sim.stones.filter((s) => !s.removed && s.team === 'red');
@@ -120,6 +192,9 @@ function evaluateShot(sim, candidate, ctx) {
   if (!sim.thrown.removed && distanceToButton(sim.thrown) <= SHEET.houseR.outer + STONE_R) v += 8;
   // A freeze that ties a draw wins the tie: it is the harder shot to undo.
   if (candidate.kind === 'freeze') v += 3;
+  // Ahead late in the end, a guard that protects the shot stone is worth
+  // more than a draw that only pads the lead — guard the lead, don't chase it.
+  if (candidate.kind === 'guard' && ctx.ahead > 0 && ctx.late) v += 12;
   // When behind on the last stone, a takeout that steals the end is the
   // only shot that matters — the end score above already prices it.
   if (ctx.behind > 0 && ctx.lastStone && candidate.kind === 'takeout') v += 2;
