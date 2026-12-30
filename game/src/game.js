@@ -6,12 +6,13 @@ import {
   applyHouseRules, scoreEnd, distanceToButton, distanceText,
   speedForDistance, predictLanding,
 } from './physics.js';
-import { chooseShot, shotToRelease } from './ai.js';
+import { chooseShot, shotToRelease, DIFFICULTY } from './ai.js';
 import { SoundFX } from './audio.js';
 import {
-  drawIce, drawSheetMarkings, drawBrushTrails, drawStone, drawAimGuide,
-  drawBroom, drawScoreboard, drawPowerMeter, drawMessage, drawTitleScreen,
-  drawEndScreen, drawShotLabel,
+  drawIce, drawSheetMarkings, drawBrushTrails, drawStonePaths, drawStone,
+  drawAimGuide, drawBroom, drawParticles, drawScoreboard, drawPowerMeter,
+  drawMessage, drawTitleScreen, drawEndScreen, drawShotLabel, drawEndIntro,
+  drawHelpOverlay, drawPaused, drawHint, drawEndStrip, PRACTICE_BTN,
 } from './render.js';
 
 export const TEAMS = {
@@ -26,7 +27,10 @@ export class Game {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.sfx = new SoundFX();
-    this.phase = 'title';            // title | aim | sliding | endSummary | matchEnd
+    this.phase = 'title';            // title | endIntro | aim | sliding | endSummary | matchEnd
+    this.mode = 'match';             // match | practice (free throws, no rival)
+    this.paused = false;
+    this.showHelp = false;
     this.end = 1;
     this.scores = { gold: 0, red: 0 };
     this.endScores = { gold: [], red: [] };
@@ -49,12 +53,22 @@ export class Game {
     this.forceSweep = false;         // staged shots hold the broom down
     this.last = performance.now();
     this.shotStone = null;           // stone closest to the button, ringed
+    this.particles = [];             // impact spray: { x, y, vx, vy, life, maxLife, size, color }
+    this.shake = 0;                  // camera shake, px, decays to 0
+    this.stats = { throws: 0, inHouse: 0, takeouts: 0, best: null };
+    this.preThrowReds = new Set();   // red stones sitting in the house at release
+    this.lastThrown = null;
+    this.introT = 0;                 // end-transition animation clock (seconds)
     this.bindInput();
   }
 
   // ---- match flow ----
 
   startMatch() {
+    this.mode = 'match';
+    this.paused = false;
+    this.showHelp = false;
+    this.stats = { throws: 0, inHouse: 0, takeouts: 0, best: null };
     this.end = 1;
     this.scores = { gold: 0, red: 0 };
     this.endScores = { gold: [], red: [] };
@@ -62,17 +76,38 @@ export class Game {
     this.startEnd();
   }
 
-  startEnd() {
+  /** Practice: free throws against an empty sheet — no rival, no score. */
+  startPractice() {
+    this.mode = 'practice';
+    this.paused = false;
+    this.showHelp = false;
+    this.stats = { throws: 0, inHouse: 0, takeouts: 0, best: null };
+    this.end = 1;
+    this.scores = { gold: 0, red: 0 };
+    this.endScores = { gold: [], red: [] };
+    this.hammer = 'gold';
     this.stones = [];
-    this.throwsLeft = { gold: STONES_PER_END, red: STONES_PER_END };
-    this.turn = this.hammer === 'gold' ? 'red' : 'gold'; // non-hammer throws first
+    this.throwsLeft = { gold: 99, red: 0 };
+    this.turn = 'gold';
     this.phase = 'aim';
     this.summary = null;
     this.aimAngle = 0;
     this.power = 0;
     this.curl = 1;
+    this.showMessage('PRACTICE MODE', 'Free throws — no rival, no score. R clears the sheet.', 3200);
+  }
+
+  startEnd() {
+    this.stones = [];
+    this.throwsLeft = { gold: STONES_PER_END, red: STONES_PER_END };
+    this.turn = this.hammer === 'gold' ? 'red' : 'gold'; // non-hammer throws first
+    this.phase = 'endIntro';
+    this.introT = 0;
+    this.summary = null;
+    this.aimAngle = 0;
+    this.power = 0;
+    this.curl = 1;
     this.showMessage(`END ${this.end}`, this.hammer === 'gold' ? 'You hold the hammer — last stone is yours' : 'Rivals hold the hammer', 2600);
-    if (this.turn === 'red') this.planAiThrow(900);
   }
 
   /** The non-hammer team throws first; turns then alternate, hammer last. */
@@ -108,7 +143,7 @@ export class Game {
     this.summary = { title, sub };
     this.sfx.whistle();
     this.sfx.setSlide(0);
-    setTimeout(() => {
+    this.later(() => {
       if (this.phase !== 'endSummary') return;
       if (this.end >= TOTAL_ENDS) {
         this.phase = 'matchEnd';
@@ -119,12 +154,37 @@ export class Game {
     }, 3400);
   }
 
+  /** setTimeout that waits out a pause instead of firing through it. */
+  later(fn, ms) {
+    setTimeout(() => {
+      if (this.paused) { this.later(fn, 500); return; }
+      fn();
+    }, ms);
+  }
+
+  togglePause() {
+    if (this.phase === 'title' || this.phase === 'matchEnd') return;
+    this.paused = !this.paused;
+    if (this.paused) {
+      this.charging = false;
+      this.sfx.setSlide(0);
+      this.sfx.setSweep(false);
+    }
+  }
+
   // ---- throwing ----
 
   throwStone(team, angle, speed, curl) {
+    // Snapshot the rival stones sitting in the house — takeouts are scored
+    // against this, once the dust settles.
+    this.preThrowReds = new Set(this.stones.filter(
+      (s) => s.team === 'red' && !s.removed
+        && distanceToButton(s) <= SHEET.houseR.outer + STONE_R,
+    ));
     const stone = new Stone(team, SHEET.hackX, SHEET.centreY);
     stone.launch(angle, speed, curl);
     this.stones.push(stone);
+    this.lastThrown = stone;
     this.throwsLeft[team]--;
     this.phase = 'sliding';
     this.sfx.ensure();
@@ -165,6 +225,24 @@ export class Game {
     const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
 
+    this.updateParticles(dt);
+    if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 26);
+
+    if (this.paused) return;
+
+    // Expire the message banner.
+    if (this.message && now > this.message.until) this.message = null;
+
+    if (this.phase === 'endIntro') {
+      this.introT += dt;
+      if (this.introT >= 1.1) {
+        this.introT = 0;
+        this.phase = 'aim';
+        if (this.turn === 'red') this.planAiThrow(900);
+      }
+      return;
+    }
+
     if (this.phase === 'aim') {
       this.updateAim(dt);
       if (this.turn === 'red') {
@@ -179,13 +257,35 @@ export class Game {
     if (this.phase === 'sliding') {
       this.updateSliding(dt);
     }
+  }
 
-    // Expire the message banner.
-    if (this.message && now > this.message.until) this.message = null;
+  updateParticles(dt) {
+    for (const p of this.particles) {
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= Math.max(0, 1 - 2.2 * dt);
+      p.vy *= Math.max(0, 1 - 2.2 * dt);
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+  }
+
+  spawnParticles(x, y, n, color) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 60 + Math.random() * 220;
+      this.particles.push({
+        x, y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.35 + Math.random() * 0.35, maxLife: 0.7,
+        size: 2 + Math.random() * 2.5, color,
+      });
+    }
+    if (this.particles.length > 160) this.particles.splice(0, this.particles.length - 160);
   }
 
   updateAim(dt) {
-    // Mouse aim: point the guide from the hack toward the cursor.
+    // Mouse / touch aim: point the guide from the hack toward the cursor.
     const dx = this.mouse.x - SHEET.hackX;
     const dy = this.mouse.y - SHEET.centreY;
     if (Math.hypot(dx, dy) > 30) {
@@ -226,14 +326,33 @@ export class Game {
       if (wasMoving) {
         anyMoving = true;
         loudest = Math.max(loudest, s.speed / 800);
+        // Motion trail: the stone's own fading path across the ice.
+        s.path.push({ x: s.x, y: s.y });
+        if (s.path.length > 48) s.path.shift();
       }
     }
-    // Stone-on-stone collisions.
+    // Stone-on-stone collisions: spray ice chips and shake the camera on
+    // a hard hit, and play the knock at the impact's volume.
     for (let i = 0; i < this.stones.length; i++) {
       for (let j = i + 1; j < this.stones.length; j++) {
-        if (collideStones(this.stones[i], this.stones[j])) {
-          const impact = Math.abs(this.stones[i].vx - this.stones[j].vx) / 800
-            + Math.abs(this.stones[i].vy - this.stones[j].vy) / 800;
+        const a = this.stones[i], b = this.stones[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0 && dist < STONE_R * 2) {
+          const nx = dx / dist, ny = dy / dist;
+          const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+          if (rel < -40) {
+            const impact = Math.min(1, -rel / 800);
+            this.spawnParticles(
+              (a.x + b.x) / 2, (a.y + b.y) / 2,
+              Math.round(6 + impact * 14),
+              impact > 0.55 ? '#ffd94a' : '#cfe6f7',
+            );
+            this.shake = Math.max(this.shake, impact * 9);
+          }
+        }
+        if (collideStones(a, b)) {
+          const impact = Math.abs(a.vx - b.vx) / 800 + Math.abs(a.vy - b.vy) / 800;
           this.sfx.knock(Math.min(1, impact));
         }
       }
@@ -260,10 +379,44 @@ export class Game {
       const who = this.shotStone.team === 'gold' ? 'YOU SIT SHOT' : 'RIVALS SIT SHOT';
       this.showMessage(who, `${distanceText(distanceToButton(this.shotStone))} from the button`, 1800);
     }
+    // Match stats: throws, draws that stayed in the house, takeouts, best shot.
+    const thrown = this.lastThrown;
+    if (thrown) {
+      this.stats.throws++;
+      let takeouts = 0;
+      for (const r of this.preThrowReds) {
+        if (r.removed || distanceToButton(r) > SHEET.houseR.outer + STONE_R) takeouts++;
+      }
+      // A takeout only counts on your own throw.
+      if (thrown.team === 'gold') this.stats.takeouts += takeouts;
+      if (!thrown.removed && distanceToButton(thrown) <= SHEET.houseR.outer + STONE_R) {
+        this.stats.inHouse++;
+        const d = distanceToButton(thrown);
+        if (thrown.team === 'gold' && (this.stats.best === null || d < this.stats.best - 5)) {
+          this.stats.best = d;
+          if (rulings.length === 0) {
+            this.showMessage('BEST SHOT!', `${distanceText(d)} from the button — your closest yet`, 2000);
+          }
+        }
+      }
+    }
+    // Practice never ends: fresh ice once the sheet fills up.
+    if (this.mode === 'practice') {
+      if (this.stones.filter((s) => !s.removed).length >= 16) {
+        this.stones = [];
+        this.shotStone = null;
+        this.showMessage('SHEET CLEARED', 'Sixteen stones down — fresh ice.', 1800);
+      }
+      this.throwsLeft.gold = 99;
+      this.phase = 'aim';
+      this.aimAngle = 0;
+      this.power = 0;
+      return;
+    }
     const done = this.throwsLeft.gold === 0 && this.throwsLeft.red === 0;
     if (done) {
       this.phase = 'resolving';
-      setTimeout(() => this.finishEnd(), 700);
+      this.later(() => { if (this.phase === 'resolving') this.finishEnd(); }, 700);
     } else {
       this.nextTurn();
       this.phase = 'aim';
@@ -294,22 +447,37 @@ export class Game {
         y: (e.clientY - rect.top) * (canvas.height / rect.height),
       };
     };
-    canvas.addEventListener('mousemove', (e) => { this.mouse = { ...toGame(e), down: this.mouse.down }; });
-    canvas.addEventListener('mousedown', (e) => {
+    // Pointer events cover mouse and touch: drag to aim, hold to charge
+    // weight, release to throw; hold anywhere while a stone slides to sweep.
+    canvas.addEventListener('pointermove', (e) => { this.mouse = { ...toGame(e), down: this.mouse.down }; });
+    canvas.addEventListener('pointerdown', (e) => {
       this.sfx.ensure();
       const p = toGame(e);
       this.mouse = { ...p, down: true };
-      if (this.phase === 'title') { this.startMatch(); return; }
+      if (this.phase === 'title') {
+        if (p.x >= PRACTICE_BTN.x && p.x <= PRACTICE_BTN.x + PRACTICE_BTN.w
+          && p.y >= PRACTICE_BTN.y && p.y <= PRACTICE_BTN.y + PRACTICE_BTN.h) {
+          this.startPractice();
+        } else {
+          this.startMatch();
+        }
+        return;
+      }
       if (this.phase === 'matchEnd') { this.startMatch(); return; }
       if (this.phase === 'aim' && this.turn === 'gold') {
         this.charging = true;
         this.chargeDir = 1;
       }
     });
-    window.addEventListener('mouseup', (e) => {
+    const releasePointer = (e) => {
       const p = toGame(e);
       this.mouse = { ...p, down: false };
       if (this.charging) this.playerThrow();
+    };
+    window.addEventListener('pointerup', releasePointer);
+    window.addEventListener('pointercancel', () => {
+      this.mouse.down = false;
+      this.charging = false;
     });
     window.addEventListener('keydown', (e) => {
       if (e.key === ' ') e.preventDefault();
@@ -319,6 +487,17 @@ export class Game {
       if (k === 'q') this.curl = -1;
       if (k === 'e') this.curl = 1;
       if (k === 'm') this.sfx.toggleMute();
+      if (k === 'p' || e.key === 'Escape') this.togglePause();
+      if (k === 'h' && this.phase !== 'title') this.showHelp = !this.showHelp;
+      if (k === 'r') {
+        if (this.mode === 'practice' && (this.phase === 'aim' || this.phase === 'sliding')) {
+          this.stones = [];
+          this.shotStone = null;
+          this.showMessage('SHEET CLEARED', 'Fresh ice.', 1500);
+        } else if (this.phase === 'aim' || this.phase === 'sliding' || this.phase === 'endSummary') {
+          this.startMatch();
+        }
+      }
       if (this.phase === 'title') {
         if (k === '1') this.difficulty = 'club';
         if (k === '2') this.difficulty = 'league';
@@ -338,9 +517,15 @@ export class Game {
 
   render() {
     const ctx = this.ctx;
+    // The sheet world shakes on hard hits; the HUD stays still.
+    ctx.save();
+    if (this.shake > 0) {
+      ctx.translate((Math.random() * 2 - 1) * this.shake, (Math.random() * 2 - 1) * this.shake);
+    }
     drawIce(ctx);
     drawSheetMarkings(ctx);
     drawBrushTrails(ctx, this.stones);
+    drawStonePaths(ctx, this.stones);
     const live = this.stones.filter((s) => !s.removed);
     for (const s of live) drawStone(ctx, s, s === this.shotStone);
     const liveStone = this.stones[this.stones.length - 1];
@@ -357,6 +542,9 @@ export class Game {
     if (this.shotStone && (this.phase === 'aim' || this.phase === 'sliding')) {
       drawShotLabel(ctx, this.shotStone, `SHOT · ${distanceText(distanceToButton(this.shotStone))}`);
     }
+    drawParticles(ctx, this.particles);
+    ctx.restore();
+
     drawScoreboard(ctx, {
       end: this.end,
       scores: this.scores,
@@ -364,11 +552,24 @@ export class Game {
       stonesLeft: this.throwsLeft,
       turn: this.turn,
       phase: this.phase,
+      mode: this.mode,
+      difficultyLabel: DIFFICULTY[this.difficulty].label,
+      muted: this.sfx.muted,
     });
     if (this.phase === 'aim' && this.turn === 'gold') {
       drawPowerMeter(ctx, this.power, this.charging, this.curl);
+      // First-throw hint: the one line a new player needs, then it goes away.
+      if (this.mode === 'match' && this.end === 1 && this.throwsLeft.gold === STONES_PER_END) {
+        drawHint(ctx, 'Move the mouse to aim — hold click to charge weight, release to throw. Hold S to sweep.');
+      }
+    }
+    if (this.phase === 'endIntro') {
+      drawEndIntro(ctx, this.end, this.hammer, Math.min(1, this.introT / 1.1));
     }
     if (this.message) drawMessage(ctx, this.message.title, this.message.sub);
+    if (this.phase === 'endSummary' && this.summary) {
+      drawEndStrip(ctx, this.endScores, this.end);
+    }
     if (this.phase === 'title') drawTitleScreen(ctx, this.difficulty);
     if (this.phase === 'matchEnd') {
       const winner = this.scores.gold === this.scores.red
@@ -376,11 +577,14 @@ export class Game {
         : this.scores.gold > this.scores.red ? 'YOU WIN THE MATCH!' : 'RIVALS WIN THE MATCH';
       drawEndScreen(ctx, this, winner);
     }
+    if (this.showHelp) drawHelpOverlay(ctx);
+    if (this.paused) drawPaused(ctx);
     // Screen-reader status line.
     const status = document.getElementById('status');
     if (status) {
       status.textContent = `End ${this.end} of 6. You ${this.scores.gold}, rivals ${this.scores.red}. `
-        + (this.phase === 'aim' ? (this.turn === 'gold' ? 'Your throw.' : 'Rivals throwing.') : this.phase);
+        + (this.phase === 'aim' ? (this.turn === 'gold' ? 'Your throw.' : 'Rivals throwing.') : this.phase)
+        + (this.paused ? ' Paused.' : '');
     }
   }
 }
