@@ -10,7 +10,9 @@ browser from static files. No build step, no network requests, no libraries.
 ## How to play
 
 - **Aim** with the mouse — the dotted guide shows the line, including the curl,
-  and a dashed ring marks where the stone would stop on empty ice.
+  and a dashed ring marks where the stone would stop on empty ice, labelled
+  with how far that is from the button. Touch works too: drag a finger to
+  aim, hold to charge, release to throw.
 - **Hold the mouse button** to charge weight (draw / normal / takeout zones),
   **release** to throw. Arrow keys fine-tune aim and weight; Space throws.
 - **Q / E** picks the curl direction (in-turn / out-turn). Stones curl late,
@@ -21,6 +23,14 @@ browser from static files. No build step, no network requests, no libraries.
 - **1 / 2 / 3** on the title screen picks the rival skip: Club, League or
   Championship. After every throw the banner tells you who sits shot and
   how far from the button, in metres and centimetres.
+- **P** (or Esc) pauses, **H** shows the how-to card, **R** restarts the
+  match, **M** mutes. The title screen also has a **Practice** button:
+  free throws against an empty sheet, no rival and no score — R clears
+  the sheet. Hard hits spray ice chips and shake the camera; sliding
+  stones leave a fading trail, and every end opens with a sliding
+  "END N" card. The end summary shows the end-by-end table, and the
+  final screen reports your match stats: throws, draws that stayed in
+  the house, takeouts, and your best shot.
 
 ## The match
 
@@ -40,10 +50,13 @@ the same three shots every time.
 - `game/src/physics.js` — friction, late-breaking curl, sweeping that
   straightens the line, stone collisions, hog-line rules, end scoring,
   plus `predictLanding` and `simulateThrow` for the aim aid and the AI.
-- `game/src/render.js` — ice, sheet markings, stones, brush trails, aim
-  guide with predicted landing ring, shot-stone tag, scoreboard and overlays.
-- `game/src/game.js` — match state: ends, turns, hammer, input, sweeping,
-  difficulty selection, shot feedback in metres.
+- `game/src/render.js` — ice, sheet markings, stones, brush trails, motion
+  trails, impact particles, aim guide with predicted landing ring and
+  distance label, shot-stone tag, scoreboard and overlays (title, end
+  intro, end-by-end strip, help, pause, match stats).
+- `game/src/game.js` — match state: ends, turns, hammer, input (mouse,
+  touch, keyboard), sweeping, difficulty selection, shot feedback in
+  metres, pause, practice mode, match stats, best-shot tracking.
 - `game/src/ai.js` — the rival skip: simulates every candidate shot and
   calls the best-scoring one, with three difficulty levels.
 - `game/src/audio.js` — synthesized WebAudio sounds (slide, sweep, knocks,
