@@ -1,9 +1,12 @@
 // render.js — everything the player sees: ice, sheet markings, stones,
 // brush trails, aim guide, scoreboard and overlays. All drawing is canvas 2D.
 
-import { SHEET, STONE_R, distanceToButton } from './physics.js';
+import { SHEET, STONE_R, distanceToButton, distanceText } from './physics.js';
 
 export const VIEW = { w: 1280, h: 720 };
+
+/** Title-screen practice button — game.js hit-tests this same rect. */
+export const PRACTICE_BTN = { x: 440, y: 602, w: 400, h: 42 };
 
 // Pre-computed ice pebble speckle so the sheet reads as pebbled ice, not flat paint.
 function makePebblePattern(ctx) {
@@ -43,6 +46,17 @@ export function drawIce(ctx) {
   sheen.addColorStop(0.5, 'rgba(255,255,255,0.35)');
   sheen.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = sheen; ctx.fillRect(SHEET.left, SHEET.top, SHEET.right - SHEET.left, SHEET.bottom - SHEET.top);
+  // Diagonal glare streaks, like arena lights on fresh ice.
+  ctx.fillStyle = 'rgba(255,255,255,0.09)';
+  ctx.beginPath();
+  ctx.moveTo(420, SHEET.top); ctx.lineTo(520, SHEET.top);
+  ctx.lineTo(360, SHEET.bottom); ctx.lineTo(260, SHEET.bottom);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.beginPath();
+  ctx.moveTo(760, SHEET.top); ctx.lineTo(800, SHEET.top);
+  ctx.lineTo(640, SHEET.bottom); ctx.lineTo(600, SHEET.bottom);
+  ctx.closePath(); ctx.fill();
   ctx.restore();
   // Boards.
   ctx.strokeStyle = '#274b6d'; ctx.lineWidth = 5;
@@ -112,9 +126,13 @@ const STONE_COLORS = {
 export function drawStone(ctx, stone, highlight = false) {
   if (stone.removed) return;
   const c = STONE_COLORS[stone.team];
-  // Soft shadow.
-  ctx.fillStyle = 'rgba(20,40,60,0.28)';
-  ctx.beginPath(); ctx.ellipse(stone.x + 3, stone.y + 4, STONE_R, STONE_R * 0.92, 0, 0, Math.PI * 2); ctx.fill();
+  // Soft shadow, offset down-right, plus a faint reflection on the ice.
+  ctx.fillStyle = 'rgba(20,40,60,0.30)';
+  ctx.beginPath(); ctx.ellipse(stone.x + 4, stone.y + 5, STONE_R, STONE_R * 0.92, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(20,40,60,0.14)';
+  ctx.beginPath(); ctx.ellipse(stone.x + 7, stone.y + 8, STONE_R * 0.9, STONE_R * 0.7, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = stone.team === 'gold' ? 'rgba(242,183,5,0.13)' : 'rgba(224,49,45,0.13)';
+  ctx.beginPath(); ctx.ellipse(stone.x + 2, stone.y + STONE_R + 7, STONE_R * 0.85, 4.5, 0, 0, Math.PI * 2); ctx.fill();
   // Granite body.
   const g = ctx.createRadialGradient(stone.x - 5, stone.y - 6, 2, stone.x, stone.y, STONE_R + 1);
   g.addColorStop(0, '#f4f6f8'); g.addColorStop(0.55, c.base); g.addColorStop(1, c.dark);
@@ -175,6 +193,17 @@ export function drawAimGuide(ctx, fromX, fromY, angle, curl, power, landing) {
     ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(20,60,100,0.7)';
     ctx.beginPath(); ctx.arc(landing.x, landing.y, 3, 0, Math.PI * 2); ctx.fill();
+    // How far the landing ring sits from the button, in real ice units.
+    const d = distanceToButton({ x: landing.x, y: landing.y });
+    const label = d <= SHEET.houseR.outer + STONE_R ? `≈ ${distanceText(d)} FROM THE BUTTON` : `LANDS ${distanceText(d)} FROM THE BUTTON`;
+    ctx.font = '700 12px system-ui, sans-serif';
+    const w = ctx.measureText(label).width + 16;
+    const lx = Math.max(8, Math.min(VIEW.w - w - 8, landing.x - w / 2));
+    const ly = Math.max(SHEET.top + 6, landing.y - STONE_R - 30);
+    ctx.fillStyle = 'rgba(10,24,38,0.85)';
+    roundRect(ctx, lx, ly, w, 20, 10); ctx.fill();
+    ctx.fillStyle = '#ffd94a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, lx + w / 2, ly + 11);
     ctx.restore();
   }
 }
@@ -192,6 +221,35 @@ export function drawShotLabel(ctx, stone, text) {
   roundRect(ctx, x, y, w, 20, 10); ctx.stroke();
   ctx.fillStyle = '#ffd94a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(text, x + w / 2, y + 11);
+  ctx.restore();
+}
+
+/** Fading motion trails behind stones that are sliding. */
+export function drawStonePaths(ctx, stones) {
+  for (const s of stones) {
+    if (!s.path || s.path.length < 2) continue;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const color = s.team === 'gold' ? '242,183,5' : '224,49,45';
+    for (let i = 1; i < s.path.length; i++) {
+      const age = i / s.path.length;
+      ctx.strokeStyle = `rgba(${color},${0.05 + 0.20 * age})`;
+      ctx.lineWidth = 3 + 4 * age;
+      ctx.beginPath(); ctx.moveTo(s.path[i - 1].x, s.path[i - 1].y); ctx.lineTo(s.path[i].x, s.path[i].y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+/** Ice-chip spray from hard collisions. */
+export function drawParticles(ctx, particles) {
+  if (!particles || particles.length === 0) return;
+  ctx.save();
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -217,7 +275,7 @@ export function drawBroom(ctx, stone) {
 // ---- HUD: scoreboard, power meter, messages ----
 
 export function drawScoreboard(ctx, match) {
-  const { end, scores, hammer, stonesLeft, turn, phase } = match;
+  const { end, scores, hammer, stonesLeft, turn, phase, mode, difficultyLabel, muted } = match;
   ctx.save();
   // Top bar.
   ctx.fillStyle = 'rgba(10,24,38,0.92)';
@@ -229,28 +287,32 @@ export function drawScoreboard(ctx, match) {
   ctx.fillStyle = '#ffd94a'; ctx.font = '800 30px system-ui, sans-serif';
   ctx.fillText('STONE & BROOM', 24, 34);
   ctx.fillStyle = '#9fc3e0'; ctx.font = '600 13px system-ui, sans-serif';
-  ctx.fillText('CURLING  •  6 ENDS  •  CLOSEST TO THE BUTTON SCORES', 24, 64);
+  ctx.fillText(mode === 'practice'
+    ? `PRACTICE  •  FREE THROWS  •  R CLEARS THE SHEET  •  ${muted ? 'MUTED (M)' : 'SOUND ON (M)'}`
+    : `CURLING  •  6 ENDS  •  ${difficultyLabel || ''}  •  ${muted ? 'MUTED (M)' : 'SOUND ON (M)'}`, 24, 64);
   // End indicator.
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffffff'; ctx.font = '800 15px system-ui, sans-serif';
-  ctx.fillText('END', 560, 26);
+  ctx.fillText(mode === 'practice' ? 'MODE' : 'END', 560, 26);
   ctx.fillStyle = '#ffd94a'; ctx.font = '800 34px system-ui, sans-serif';
-  ctx.fillText(String(end), 560, 60);
+  ctx.fillText(mode === 'practice' ? '∞' : String(end), 560, 60);
   ctx.fillStyle = '#9fc3e0'; ctx.font = '600 12px system-ui, sans-serif';
-  ctx.fillText('of 6', 560, 84);
+  ctx.fillText(mode === 'practice' ? 'free throws' : 'of 6', 560, 84);
   // Score boxes.
   scoreBox(ctx, 640, 14, 'YOU  •  GOLD', scores.gold, hammer === 'gold', '#f2b705');
   scoreBox(ctx, 880, 14, 'RIVALS  •  RED', scores.red, hammer === 'red', '#e0312d');
   // Stones remaining + turn.
   ctx.textAlign = 'right';
   ctx.fillStyle = '#ffffff'; ctx.font = '700 15px system-ui, sans-serif';
-  ctx.fillText(`${stonesLeft.gold} gold  •  ${stonesLeft.red} red stones left`, 1256, 30);
+  ctx.fillText(mode === 'practice' ? 'Practice — no rival, no score'
+    : `${stonesLeft.gold} gold  •  ${stonesLeft.red} red stones left`, 1256, 30);
   ctx.fillStyle = '#9fc3e0'; ctx.font = '600 13px system-ui, sans-serif';
   const turnText = phase === 'endSummary' ? 'End over — tallying the stones…'
     : phase === 'matchEnd' ? 'Match over'
+    : phase === 'endIntro' ? 'Next end coming up…'
     : turn === 'gold' ? 'Your throw — aim, set weight, release' : 'Rivals are throwing…';
   ctx.fillText(turnText, 1256, 56);
-  ctx.fillText('Mouse aim  •  Hold click for weight  •  S to sweep', 1256, 78);
+  ctx.fillText('Mouse aim  •  Hold click  •  S sweep', 1256, 78);
   ctx.restore();
 }
 
@@ -335,6 +397,9 @@ export function drawMessage(ctx, text, sub = '') {
 export function drawTitleScreen(ctx, difficulty = 'league') {
   ctx.save();
   ctx.fillStyle = 'rgba(6,16,28,0.72)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  // Two stones flanking the title, like a face-off at the hack.
+  drawStone(ctx, { team: 'gold', x: 168, y: 208, spin: 0.6, removed: false, moving: false, resting: true });
+  drawStone(ctx, { team: 'red', x: 1112, y: 208, spin: 2.1, removed: false, moving: false, resting: true });
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd94a'; ctx.font = '800 64px system-ui, sans-serif';
   ctx.fillText('STONE & BROOM', VIEW.w / 2, 210);
@@ -365,7 +430,14 @@ export function drawTitleScreen(ctx, difficulty = 'league') {
   const diffName = difficulty === 'club' ? 'CLUB' : difficulty === 'championship' ? 'CHAMPIONSHIP' : 'LEAGUE';
   ctx.fillText(`Playing: ${diffName}`, VIEW.w / 2, 540);
   ctx.fillStyle = '#ffd94a'; ctx.font = '800 24px system-ui, sans-serif';
-  ctx.fillText('CLICK TO PLAY  —  you throw gold, rivals throw red', VIEW.w / 2, 580);
+  ctx.fillText('CLICK TO PLAY  —  you throw gold, rivals throw red', VIEW.w / 2, 572);
+  // Practice button: free throws, no rival — hit-tested in game.js.
+  ctx.fillStyle = 'rgba(255,217,74,0.10)';
+  roundRect(ctx, PRACTICE_BTN.x, PRACTICE_BTN.y, PRACTICE_BTN.w, PRACTICE_BTN.h, 12); ctx.fill();
+  ctx.strokeStyle = '#ffd94a'; ctx.lineWidth = 2;
+  roundRect(ctx, PRACTICE_BTN.x, PRACTICE_BTN.y, PRACTICE_BTN.w, PRACTICE_BTN.h, 12); ctx.stroke();
+  ctx.fillStyle = '#ffd94a'; ctx.font = '700 16px system-ui, sans-serif';
+  ctx.fillText('PRACTICE — FREE THROWS, NO RIVAL', VIEW.w / 2, PRACTICE_BTN.y + 22);
   ctx.restore();
 }
 
@@ -390,8 +462,118 @@ export function drawEndScreen(ctx, match, winnerText) {
     ctx.fillText(String(match.endScores.gold[e] ?? '–'), x0 + (e + 1) * cw, y0 + 40);
     ctx.fillText(String(match.endScores.red[e] ?? '–'), x0 + (e + 1) * cw, y0 + 76);
   }
+  // Match stats: what your throws actually did.
+  if (match.stats) {
+    ctx.fillStyle = '#9fc3e0'; ctx.font = '700 17px system-ui, sans-serif';
+    const s = match.stats;
+    const inHouse = s.throws > 0 ? ` · ${s.inHouse} stayed in the house` : '';
+    ctx.fillText(`Your throws: ${s.throws}${inHouse} · Takeouts: ${s.takeouts}`, VIEW.w / 2, 396);
+    if (s.best !== null && s.best !== undefined) {
+      ctx.fillStyle = '#ffd94a';
+      ctx.fillText(`Best shot: ${distanceText(s.best)} from the button`, VIEW.w / 2, 424);
+    }
+  }
   ctx.fillStyle = '#ffd94a'; ctx.font = '800 22px system-ui, sans-serif';
-  ctx.fillText('Click to play again', VIEW.w / 2, 440);
+  ctx.fillText('Click to play again', VIEW.w / 2, 480);
+  ctx.restore();
+}
+
+/** Big sliding "END N" card between ends (t goes 0 → 1). */
+export function drawEndIntro(ctx, end, hammer, t) {
+  ctx.save();
+  const ease = 1 - (1 - t) * (1 - t);
+  ctx.fillStyle = `rgba(6,16,28,${0.45 * Math.min(1, t * 3)})`;
+  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  ctx.globalAlpha = Math.min(1, t * 3);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const x = VIEW.w / 2 - (1 - ease) * 160;
+  ctx.fillStyle = '#ffd94a'; ctx.font = '800 84px system-ui, sans-serif';
+  ctx.fillText(`END ${end}`, x, 330);
+  ctx.fillStyle = '#ffffff'; ctx.font = '600 24px system-ui, sans-serif';
+  ctx.fillText(hammer === 'gold' ? 'You hold the hammer — last stone is yours' : 'Rivals hold the hammer', x, 396);
+  ctx.restore();
+}
+
+/** How-to-play card, toggled with H during a match. */
+export function drawHelpOverlay(ctx) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,16,28,0.78)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  roundRect(ctx, 330, 170, 620, 330, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.5;
+  roundRect(ctx, 330, 170, 620, 330, 14); ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd94a'; ctx.font = '800 26px system-ui, sans-serif';
+  ctx.fillText('HOW TO PLAY', VIEW.w / 2, 210);
+  ctx.fillStyle = '#ffffff'; ctx.font = '700 17px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  const lines = [
+    'Move the mouse (or drag a finger) to aim the dotted guide.',
+    'Hold the mouse button / finger to charge weight — release to throw.',
+    'The dashed ring shows where this release would stop, and how',
+    'far from the button — green is draw weight, red is takeout.',
+    'Q / E picks the curl. While the stone slides, hold S (or the',
+    'mouse button) to sweep: the ice runs faster and straighter.',
+    'Arrow keys aim and set weight; Space throws. M mutes. P pauses.',
+    'R restarts the match. 1 / 2 / 3 on the title picks the rival skip.',
+    'Closest stone to the button scores — one point per stone closer',
+    'than the rival’s best. The scorer gives the hammer away.',
+  ];
+  lines.forEach((line, i) => ctx.fillText(line, 360, 248 + i * 24));
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd94a'; ctx.font = '800 18px system-ui, sans-serif';
+  ctx.fillText('Press H to close', VIEW.w / 2, 478);
+  ctx.restore();
+}
+
+/** Pause veil. */
+export function drawPaused(ctx) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,16,28,0.66)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd94a'; ctx.font = '800 56px system-ui, sans-serif';
+  ctx.fillText('PAUSED', VIEW.w / 2, 330);
+  ctx.fillStyle = '#ffffff'; ctx.font = '600 20px system-ui, sans-serif';
+  ctx.fillText('Press P (or Esc) to resume  •  R restarts the match', VIEW.w / 2, 384);
+  ctx.restore();
+}
+
+/** Small first-throw hint pill above the power meter. */
+export function drawHint(ctx, text) {
+  ctx.save();
+  ctx.font = '600 14px system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 32;
+  const x = (VIEW.w - w) / 2, y = 626;
+  ctx.fillStyle = 'rgba(10,24,38,0.85)';
+  roundRect(ctx, x, y, w, 28, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,217,74,0.6)'; ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, 28, 14); ctx.stroke();
+  ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, VIEW.w / 2, y + 15);
+  ctx.restore();
+}
+
+/** End-by-end strip shown with the end summary banner. */
+export function drawEndStrip(ctx, endScores, end) {
+  ctx.save();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const x0 = 440, y0 = 206, cw = 64;
+  // Dark pill behind the table so it reads on the pale ice.
+  ctx.fillStyle = 'rgba(10,24,38,0.85)';
+  roundRect(ctx, x0 - 78, y0 - 22, 7 * cw + 96, 92, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,217,74,0.6)'; ctx.lineWidth = 1.5;
+  roundRect(ctx, x0 - 78, y0 - 22, 7 * cw + 96, 92, 12); ctx.stroke();
+  ctx.font = '700 15px system-ui, sans-serif';
+  ctx.fillStyle = '#9fc3e0';
+  ctx.fillText('END', x0, y0);
+  for (let e = 0; e < 6; e++) ctx.fillText(String(e + 1), x0 + (e + 1) * cw, y0);
+  ctx.fillStyle = '#f2b705'; ctx.fillText('YOU', x0, y0 + 28);
+  ctx.fillStyle = '#e0312d'; ctx.fillText('RIVALS', x0, y0 + 54);
+  ctx.fillStyle = '#ffffff';
+  for (let e = 0; e < end; e++) {
+    ctx.fillText(String(endScores.gold[e] ?? 0), x0 + (e + 1) * cw, y0 + 28);
+    ctx.fillText(String(endScores.red[e] ?? 0), x0 + (e + 1) * cw, y0 + 54);
+  }
   ctx.restore();
 }
 
