@@ -37,6 +37,7 @@ export class Stone {
     this.removed = false;
     this.spin = Math.random() * Math.PI * 2;
     this.trail = [];                // brush-trail points this stone left behind
+    this.path = [];                 // motion-trail points while the stone slides
   }
   get speed() { return Math.hypot(this.vx, this.vy); }
   get moving() { return !this.resting && !this.removed; }
@@ -165,9 +166,9 @@ function cloneStone(s) {
  * Play one throw out on a copy of the sheet and return the settled result:
  * { stones, score, thrown }. The AI uses it to try shots before calling one.
  */
-export function simulateThrow(stones, angle, speed, curl) {
+export function simulateThrow(stones, angle, speed, curl, team = 'red') {
   const clones = stones.filter((s) => !s.removed).map(cloneStone);
-  const thrown = new Stone('red', SHEET.hackX, SHEET.centreY);
+  const thrown = new Stone(team, SHEET.hackX, SHEET.centreY);
   thrown.launch(angle, speed, curl);
   clones.push(thrown);
   const dt = 1 / 120;
